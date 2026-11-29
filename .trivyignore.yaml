@@ -27,4 +27,4 @@ vulnerabilities:
     purls:
       - pkg:pypi/setuptools@70.3.0
     statement: "pip-vendored pkg_resources from setuptools 70.3.0; vulnerable package_index.py not shipped. https://github.com/pypa/setuptools/security/advisories/GHSA-5rjg-fvgr-3xxf"
-    expired_at: 2027-02-28
+    expired_at: 2026-01-01
