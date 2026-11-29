@@ -12,10 +12,14 @@ trap 'rm -rf "$tmp"' EXIT
 pass=0
 failn=0
 
-# check <name> <want-rc> <want-stdout> <workflow> <stdin> [<stderr fragment>]
+# check <name> <want-rc> <want-stdout> <workflow(s), space-separated> <stdin> [<stderr fragment>]
+# <stdin> is written with \n separators for readability and fed to the script
+# NUL-separated, as `git diff -z` produces it.
 check() {
   local name=$1 want_rc=$2 want_out=$3 w=$4 input=$5 frag=${6:-} out err rc ok=1
-  out=$(printf '%b' "$input" | "$script" "$w" 2>"$tmp/err") && rc=0 || rc=$?
+  local -a wfs
+  read -r -a wfs <<<"$w"
+  out=$(printf '%b' "$input" | tr '\n' '\0' | "$script" "${wfs[@]}" 2>"$tmp/err") && rc=0 || rc=$?
   err=$(cat "$tmp/err")
   [ "$rc" -eq "$want_rc" ] || ok=0
   [ "$out" = "$want_out" ] || ok=0
@@ -44,8 +48,7 @@ check "expiry script change runs"          0 true  "$wf" 'scripts/check-ignore-e
 check "this script change runs"            0 true  "$wf" 'scripts/build-relevant.sh\n'
 check "gate script change runs"            0 true  "$wf" 'scripts/build-gate.sh\n'
 check "no changed files runs (fail toward running)" 0 true "$wf" ''
-check "CRLF input still matches"           0 true  "$wf" 'images/debian/Dockerfile\r\n'
-check "last line without newline matches"  0 true  "$wf" 'README.md\nimages/ubuntu/Dockerfile'
+check "last record without terminator matches" 0 true "$wf" 'README.md\nimages/ubuntu/Dockerfile'
 check "prefix needs the slash (imagesX/)"  0 false "$wf" 'imagesX/Dockerfile\n'
 check "exact path is not a prefix"         0 false "$wf" '.grype.yaml.bak\n'
 check "nested path under a ** dir runs"    0 true  "$wf" 'images/alpine/sub/dir/file\n'
@@ -60,6 +63,48 @@ check "missing on.push.paths fails"   2 "" "$tmp/nopaths.yml" 'images/a\n' "non-
 printf 'on:\n  push:\n    paths: []\n' >"$tmp/empty.yml"
 check "empty on.push.paths fails"     2 "" "$tmp/empty.yml"   'images/a\n' "non-empty list of strings"
 check "missing workflow file fails"   2 "" "$tmp/nope.yml"    'images/a\n' "no such workflow file"
+check "plus sign fails closed"        2 "" "$(fixture plus 'images/a+b')" 'images/a\n' "unsupported path pattern"
+
+# --- base and PR workflow lists are unioned ----------------------------------------
+base=$(fixture base 'images/**' 'secret-input.txt')
+pr=$(fixture pr 'images/**')
+# Both orders: a path present in only one file must count whichever position it has.
+check "union: path only in 1st file counts"  0 true  "$base $pr" 'secret-input.txt\n'
+check "union: path only in 2nd file counts"  0 true  "$pr $base" 'secret-input.txt\n'
+check "union: unrelated path still skips"          0 false "$base $pr" 'docs/x.md\n'
+
+# --- real `git diff -z` output (no C-quoting) ---------------------------------------
+# Without -z, git quotes these names ("images/caf\303\251.sh") and they would match no
+# pattern. Feed the script exactly what the workflow's Decide step produces.
+repo="$tmp/repo"
+git init -q "$repo"
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base
+gitcase() {
+  local name=$1 want=$2 file=$3 out rc
+  git -C "$repo" checkout -q --detach HEAD
+  mkdir -p "$repo/$(dirname "$file")"
+  printf 'x\n' >"$repo/$file"
+  git -C "$repo" add -A
+  git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q -m "$name"
+  out=$(git -C "$repo" diff -z --name-only --no-renames HEAD^1 HEAD | "$script" "$wf" 2>"$tmp/err") && rc=0 || rc=$?
+  if [ "$rc" -eq 0 ] && [ "$out" = "$want" ]; then pass=$((pass + 1)); echo "ok   $name"
+  else failn=$((failn + 1)); echo "FAIL $name (rc=$rc; out='$out' want '$want')"; sed 's/^/     /' "$tmp/err"; fi
+  git -C "$repo" reset -q --hard HEAD^1
+}
+gitcase "git: non-ASCII name under images/ runs" true  "images/alpine/café.sh"
+gitcase "git: double quote in name runs"        true  'images/alpine/a"b'
+gitcase "git: backslash in name runs"           true  'images/alpine/a\b'
+gitcase "git: newline in name runs"             true  $'images/alpine/new\nline'
+gitcase "git: non-ASCII docs file skips"        false "docs/café.md"
+# A rename out of images/: --no-renames lists the deleted side too.
+git -C "$repo" checkout -q --detach HEAD
+mkdir -p "$repo/images/alpine"; printf 'x\n' >"$repo/images/alpine/moved.sh"
+git -C "$repo" add -A; git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q -m add
+mkdir -p "$repo/docs"; git -C "$repo" mv images/alpine/moved.sh docs/moved.sh
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q -m mv
+out=$(git -C "$repo" diff -z --name-only --no-renames HEAD^1 HEAD | "$script" "$wf" 2>/dev/null) || true
+if [ "$out" = true ]; then pass=$((pass + 1)); echo "ok   git: rename out of images/ runs"
+else failn=$((failn + 1)); echo "FAIL git: rename out of images/ runs (out='$out')"; fi
 
 echo "passed=$pass failed=$failn"
 [ "$failn" -eq 0 ]

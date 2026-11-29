@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Decide whether a pull request's changed files need the image build-scan matrix.
 #
-# Usage: scripts/build-relevant.sh WORKFLOW_FILE < changed-files
-#   stdin:  one changed path per line (e.g. `git diff --name-only --no-renames`)
+# Usage: scripts/build-relevant.sh WORKFLOW_FILE [WORKFLOW_FILE...] < changed-files
+#   stdin:  changed paths, NUL-separated, as from `git diff -z --name-only`.
+#           NUL input is required: without -z, git C-quotes unusual names
+#           ("images/caf\303\251"), which would match no pattern and fail open.
 #   stdout: `true` (run the matrix) or `false` (skip it)
 #   exit:   0 on a decision; 2 on any error (the caller must treat that as failure)
 #
-# The patterns are read from the workflow's own `on.push.paths`, so the PR skip
-# rule and the push trigger cannot drift apart. Only two pattern forms are
+# The patterns are the union of `on.push.paths` from every WORKFLOW_FILE. The
+# workflow passes both the base branch's and the PR's build.yml, so a PR cannot
+# narrow the list it is judged against by editing it. Only two pattern forms are
 # supported: an exact path, and `dir/**` (anything under dir/). Any other glob
 # stops the script rather than being guessed at.
 #
@@ -21,34 +24,33 @@ YQ_IMAGE="ghcr.io/mikefarah/yq:4.54.2@sha256:5d56494617dce8311106e905aac5c080a20
 
 die() { echo "build-relevant: $*" >&2; exit 2; }
 
-wf=${1:-}
-[ -n "$wf" ] || die "usage: build-relevant.sh WORKFLOW_FILE < changed-files"
-[ -f "$wf" ] || die "no such workflow file: $wf"
+[ "$#" -ge 1 ] || die "usage: build-relevant.sh WORKFLOW_FILE [WORKFLOW_FILE...] < changed-files"
 command -v jq >/dev/null || die "jq is required"
 command -v docker >/dev/null || die "docker is required (runs the pinned yq)"
 
-json=$(docker run --rm -i --network none "$YQ_IMAGE" -o json -I 0 '.on.push.paths' <"$wf") \
-  || die "yq failed to read on.push.paths from $wf"
-printf '%s' "$json" | jq -e 'type == "array" and length > 0 and all(type == "string")' >/dev/null \
-  || die "on.push.paths in $wf must be a non-empty list of strings (got: $json)"
-
 exact=()
 prefixes=()
-while IFS= read -r pat; do
-  case "$pat" in
-    "" | */ | /*) die "unsupported path pattern: '$pat'" ;;
-    */\*\*)
-      dir=${pat%/\*\*}
-      case "$dir" in *[\*\?\[\]\!]*) die "unsupported path pattern: '$pat'" ;; esac
-      prefixes+=("$dir/") ;;
-    *[\*\?\[\]\!]*) die "unsupported path pattern: '$pat'" ;;
-    *) exact+=("$pat") ;;
-  esac
-done < <(printf '%s' "$json" | jq -r '.[]')
+for wf in "$@"; do
+  [ -f "$wf" ] || die "no such workflow file: $wf"
+  json=$(docker run --rm -i --network none "$YQ_IMAGE" -o json -I 0 '.on.push.paths' <"$wf") \
+    || die "yq failed to read on.push.paths from $wf"
+  printf '%s' "$json" | jq -e 'type == "array" and length > 0 and all(type == "string")' >/dev/null \
+    || die "on.push.paths in $wf must be a non-empty list of strings (got: $json)"
+  while IFS= read -r pat; do
+    case "$pat" in
+      "" | */ | /*) die "unsupported path pattern: '$pat'" ;;
+      */\*\*)
+        dir=${pat%/\*\*}
+        case "$dir" in *[\*\?\[\]\!+]*) die "unsupported path pattern: '$pat'" ;; esac
+        prefixes+=("$dir/") ;;
+      *[\*\?\[\]\!+]*) die "unsupported path pattern: '$pat'" ;;
+      *) exact+=("$pat") ;;
+    esac
+  done < <(printf '%s' "$json" | jq -r '.[]')
+done
 
 seen=0
-while IFS= read -r f || [ -n "$f" ]; do
-  f=${f%$'\r'}
+while IFS= read -r -d '' f || [ -n "$f" ]; do
   [ -n "$f" ] || continue
   seen=1
   for e in "${exact[@]+"${exact[@]}"}"; do

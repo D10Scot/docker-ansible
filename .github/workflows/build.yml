@@ -4,11 +4,17 @@ on:
   # (A path-filtered workflow never reports on a docs-only PR, and branch
   # protection would wait for it forever.) The `changes` job decides whether the
   # expensive build-scan matrix is needed, using the push paths below.
+  # Only PRs into main: a stacked PR gets no build-gate until it targets main, and
+  # retargeting is an `edited` event that does not re-run this, so push a commit
+  # after retargeting (the check is then computed against main).
   pull_request:
+    branches: [main]
   push:
     branches: [main]
-    # Single source of truth: scripts/build-relevant.sh reads this list to decide
-    # whether a PR needs build-scan. Only exact paths and `dir/**` are supported.
+    # Single source of truth: scripts/build-relevant.sh reads this list (from both
+    # the base branch's and the PR's copy of this file) to decide whether a PR
+    # needs build-scan. Only exact paths and `dir/**` are supported. Every path
+    # here also republishes all images when it changes on main.
     paths:
       - "images/**"
       - "requirements/**"
@@ -19,6 +25,7 @@ on:
       - "scripts/check-ignore-expiry.sh"
       - "scripts/build-relevant.sh"
       - "scripts/build-gate.sh"
+      - ".dockerignore"
   # Weekly rebuild: picks up OS security fixes (apk/apt upgrade at build time)
   # with no repo change. Monday 05:00 UTC, after trivy-db-mirror (Mon 03:00).
   schedule:
@@ -81,10 +88,18 @@ jobs:
           fi
           parents=$(git rev-list --parents -n 1 HEAD | wc -w)
           [ "$parents" -eq 3 ] || { echo "::error::expected the PR merge commit (2 parents) at HEAD, got $((parents - 1))"; exit 1; }
-          # --no-renames: a file moved out of images/ counts as a change there too.
-          git diff --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
-          echo "changed files:"; sed 's/^/  /' "$RUNNER_TEMP/changed.txt"
-          run=$(scripts/build-relevant.sh .github/workflows/build.yml <"$RUNNER_TEMP/changed.txt")
+          # -z: NUL-separated, so git never C-quotes unusual names (which would
+          # match no pattern). --no-renames: a file moved out of images/ counts too.
+          git diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.z"
+          # Judge the PR against the union of the base's and its own path list, so
+          # it cannot drop a path by editing on.push.paths.
+          git show "HEAD^1:.github/workflows/build.yml" >"$RUNNER_TEMP/build.base.yml"
+          # File names are PR-controlled: stop workflow-command parsing while echoing.
+          token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::${token}"
+          echo "changed files:"; tr '\0' '\n' <"$RUNNER_TEMP/changed.z" | sed 's/^/  /'
+          echo "::${token}::"
+          run=$(scripts/build-relevant.sh "$RUNNER_TEMP/build.base.yml" .github/workflows/build.yml <"$RUNNER_TEMP/changed.z")
           echo "build-scan needed: ${run}"
           echo "run=${run}" >>"$GITHUB_OUTPUT"
 
@@ -211,7 +226,10 @@ jobs:
             ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde \
             scan source --lockfile="$LOCKSPEC"
       - name: Upload SARIF
-        if: always()
+        # Fork PRs get a read-only token (no security-events: write), so the upload
+        # would fail the cell and with it the required build-gate. The gating
+        # scanners above still run for forks; only the code-scanning upload is skipped.
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066  # v4.39.3
         with:
           sarif_file: .

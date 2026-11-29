@@ -173,21 +173,24 @@ digest-pinned upstream containers** (`python:3.13-slim@sha256:…` and
 `ghcr.io/google/osv-scanner@sha256:…`) and query their upstream advisory sources
 directly.
 
----
-
 ### Enforcing the gate on `main`
 
-Branch protection on `main` requires three checks, each pinned to the GitHub Actions
-app (`app_id` 15368) so that a status posted by a token cannot satisfy it: `Lint`,
-`Analyze (actions)` (CodeQL) and **`build-gate`**.
+Branch protection on `main` should require three checks: `Lint`, `Analyze (actions)`
+(CodeQL) and **`build-gate`** (see [`known-defects.md`](known-defects.md) D15 for
+whether `build-gate` is in place yet). Each is pinned to the GitHub Actions app
+(`app_id` 15368), so a status from another app or a personal token cannot satisfy it.
+A workflow job using `GITHUB_TOKEN` with `checks: write` or `statuses: write` could, so
+no workflow here is granted either.
 
 `build-gate` is the single required check for `build.yml`. The workflow runs on every
 PR, because a path-filtered workflow never reports on a docs-only PR and a required
-check that never reports blocks the merge forever. The `changes` job decides whether
-the PR needs the build-scan matrix by matching its changed files
-(`git diff --no-renames` of the merge commit against the base) against
-`on.push.paths` in `build.yml`, so the PR rule and the push trigger cannot drift
-(`scripts/build-relevant.sh`). `build-gate` runs with `if: always()` and passes only
+check that never reports blocks the merge forever. It runs only for PRs into `main`;
+after retargeting a stacked PR, push a commit so the check is computed against `main`.
+The `changes` job decides whether the PR needs the build-scan matrix by matching its
+changed files (`git diff -z --no-renames` of the merge commit against the base, so no
+file name is C-quoted) against `on.push.paths`, taken from both the base branch's and
+the PR's `build.yml` (`scripts/build-relevant.sh`). The PR rule and the push trigger
+therefore cannot drift, and a PR cannot drop a path by editing the list. `build-gate` runs with `if: always()` and passes only
 when `changes` and `ignore-expiry` succeeded and the matrix either succeeded or was
 skipped because it was not needed (`scripts/build-gate.sh`). It must never be skipped
 itself, because GitHub counts a skipped required check as passing. Both scripts have
@@ -217,6 +220,8 @@ gh api -X PUT repos/D10Scot/docker-ansible/branches/main/protection --input - <<
 }
 EOF
 ```
+
+---
 
 ## 5. Cosign keyless signing
 
