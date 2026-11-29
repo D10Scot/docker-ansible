@@ -124,14 +124,23 @@ decide_text() { # decide_text <name> <fixed string that must appear in the step>
   else failn=$((failn + 1)); echo "FAIL $1 (Decide step lacks: $2)"; fi
 }
 decide_text "Decide step diffs with -z"                  'git diff -z --name-only --no-renames HEAD^1 HEAD'
-decide_text "Decide step passes the base workflow first" 'build-relevant.sh "$RUNNER_TEMP/build.base.yml" .github/workflows/build.yml'
+# The union cannot be pinned behaviourally: a PR that edits on.push.paths changes
+# build.yml, which is itself a listed path. So check that the script call names the
+# base copy (order-independent).
+if grep -E 'build-relevant\.sh .*"\$RUNNER_TEMP/build\.base\.yml"' "$tmp/decide.sh" | grep -qF '.github/workflows/build.yml'; then
+  pass=$((pass + 1)); echo "ok   Decide step passes the base workflow too"
+else failn=$((failn + 1)); echo "FAIL Decide step passes the base workflow too (no build-relevant.sh call naming build.base.yml and build.yml)"; fi
 G=(git -c user.name=t -c user.email=t@example.invalid)
-decide() { # decide <name> <want run=> <shell cmds applied on the PR branch> | <want rc> for "nomerge"
+decide() { # decide <name> <want run= | rc1> <shell cmds applied on the PR branch | nomerge>
   local name=$1 want=$2 cmds=$3 d out rt rc
   d=$(mktemp -d "$tmp/dec.XXXX"); git init -q -b base "$d"
   git -C "$root" ls-files -z | (cd "$root" && xargs -0 tar -cf -) | tar -x -C "$d"
   (cd "$d" && git add -A && "${G[@]}" commit -q -m base) >/dev/null
-  if [ "$cmds" != nomerge ]; then
+  if [ "$cmds" = nomerge ]; then
+    # Linear history with a parent (as if the head SHA were checked out instead of the
+    # merge ref): HEAD^1 exists, so only the parent-count guard can stop it.
+    (cd "$d" && echo x >images/zz.txt && git add -A && "${G[@]}" commit -q -m linear) >/dev/null
+  else
     (cd "$d" && git checkout -q -b pr && eval "$cmds" && git add -A && "${G[@]}" commit -q -m pr \
       && git checkout -q base && "${G[@]}" commit -q --allow-empty -m moved \
       && "${G[@]}" merge -q --no-ff pr -m merge) >/dev/null
@@ -139,7 +148,8 @@ decide() { # decide <name> <want run=> <shell cmds applied on the PR branch> | <
   out=$(mktemp "$tmp/out.XXXX"); rt=$(mktemp -d "$tmp/rt.XXXX")
   (cd "$d" && RUNNER_TEMP=$rt GITHUB_OUTPUT=$out EVENT=pull_request bash -e "$tmp/decide.sh") >"$tmp/declog" 2>&1 && rc=0 || rc=$?
   if [ "$want" = rc1 ]; then
-    if [ "$rc" -ne 0 ]; then pass=$((pass + 1)); echo "ok   $name"; else failn=$((failn + 1)); echo "FAIL $name (rc=0, want failure)"; fi
+    if [ "$rc" -ne 0 ] && grep -qF 'expected the PR merge commit' "$tmp/declog"; then pass=$((pass + 1)); echo "ok   $name"
+    else failn=$((failn + 1)); echo "FAIL $name (rc=$rc; want failure from the merge-commit guard)"; tail -3 "$tmp/declog" | sed 's/^/     /'; fi
   elif [ "$rc" -eq 0 ] && [ "$(cat "$out")" = "run=$want" ]; then pass=$((pass + 1)); echo "ok   $name"
   else failn=$((failn + 1)); echo "FAIL $name (rc=$rc, output '$(cat "$out")', want run=$want)"; sed 's/^/     /' "$tmp/declog" | tail -5; fi
 }
@@ -147,7 +157,7 @@ decide "Decide: docs-only PR skips"                    false 'echo x >>docs/veri
 decide "Decide: images file listed after a docs file"  true  'echo x >>docs/verify.md; echo x >images/zz.txt'
 decide "Decide: non-ASCII name under images/ runs"     true  "echo x >'images/alpine/café.sh'"
 decide "Decide: rename out of images/ runs"            true  'git mv images/alpine/Dockerfile docs/Dockerfile.old'
-decide "Decide: non-merge HEAD fails closed"           rc1   nomerge
+decide "Decide: linear (non-merge) HEAD fails closed"  rc1   nomerge
 
 echo "passed=$pass failed=$failn"
 [ "$failn" -eq 0 ]
