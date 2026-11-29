@@ -151,3 +151,5 @@ identity because that digest predates `publish.yml`. Verification passed; withou
 By default it looks attestations up by digest in GitHub's attestation API, not in the
 registry. This was checked on 2026-11-23 against `docker.io/d10scot/ansible:latest`
 (exit 0, with the `build.yml` signer).
+
+<!-- throwaway: build-gate skip-path test, do not merge -->
