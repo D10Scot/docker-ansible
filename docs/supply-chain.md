@@ -175,6 +175,49 @@ directly.
 
 ---
 
+### Enforcing the gate on `main`
+
+Branch protection on `main` requires three checks, each pinned to the GitHub Actions
+app (`app_id` 15368) so that a status posted by a token cannot satisfy it: `Lint`,
+`Analyze (actions)` (CodeQL) and **`build-gate`**.
+
+`build-gate` is the single required check for `build.yml`. The workflow runs on every
+PR, because a path-filtered workflow never reports on a docs-only PR and a required
+check that never reports blocks the merge forever. The `changes` job decides whether
+the PR needs the build-scan matrix by matching its changed files
+(`git diff --no-renames` of the merge commit against the base) against
+`on.push.paths` in `build.yml`, so the PR rule and the push trigger cannot drift
+(`scripts/build-relevant.sh`). `build-gate` runs with `if: always()` and passes only
+when `changes` and `ignore-expiry` succeeded and the matrix either succeeded or was
+skipped because it was not needed (`scripts/build-gate.sh`). It must never be skipped
+itself, because GitHub counts a skipped required check as passing. Both scripts have
+table tests with break-checks, run in `lint.yml`.
+
+The protection call is a PUT that replaces the whole configuration, so always send
+all three checks:
+
+```bash
+gh api -X PUT repos/D10Scot/docker-ansible/branches/main/protection --input - <<'EOF'
+{
+  "required_status_checks": {
+    "strict": true,
+    "checks": [
+      { "context": "Lint", "app_id": 15368 },
+      { "context": "Analyze (actions)", "app_id": 15368 },
+      { "context": "build-gate", "app_id": 15368 }
+    ]
+  },
+  "enforce_admins": true,
+  "required_pull_request_reviews": { "required_approving_review_count": 0, "dismiss_stale_reviews": true },
+  "restrictions": null,
+  "required_linear_history": false,
+  "allow_force_pushes": false,
+  "allow_deletions": false,
+  "required_conversation_resolution": true
+}
+EOF
+```
+
 ## 5. Cosign keyless signing
 
 Every published image is signed with [Sigstore cosign](https://docs.sigstore.dev/) in

@@ -6,7 +6,7 @@ already there and do not bring back something removed on purpose. Each entry say
 it was checked and whether it is **open** (should be fixed) or **accepted** (kept on
 purpose, with the reason).
 
-Last reviewed: 2026-11-24.
+Last reviewed: 2026-11-29.
 
 ## Pipeline and scheduling
 
@@ -26,6 +26,7 @@ Last reviewed: 2026-11-24.
 | D12 | Accepted | **`promote` still runs some third-party code with signing credentials.** That code is `sigstore/cosign-installer` (which downloads the cosign binary), the attest actions, `docker/login-action`, `docker/setup-buildx-action` and `actions/download-artifact`, all SHA-pinned. No scanner or SBOM generator runs there; the SBOM comes from the separate `sbom` job and is integrity-checked before it is attested. | `publish.yml`, the `promote` job; `docs/supply-chain.md` §4 "SBOM trust chain". |
 | D13 | Accepted | **The `sbom` job relies on anonymous GHCR pulls.** It has no registry login, so it works only while the `ghcr.io/d10scot/ansible` package is public. If the package becomes private, the job fails closed. | `publish.yml`, the `sbom` job. Deliberate: it keeps registry credentials away from syft. |
 | D14 | Accepted | **`pip-audit --no-deps` silently skips lockfile lines whose environment marker does not match its interpreter** (python 3.13 in the pinned container). | pip-audit 2.10.1, 2026-11-23: `jinja2==3.1.2 ; python_version >= "3.14"` gave "No known vulnerabilities found"; without the marker, 4 PYSEC findings. The lockfiles have no markers today (`scripts/lock.sh` compiles per environment, without `--universal`), and `build.yml` now fails the step if any marker appears. |
+| D15 | Open (operator) | **Branch protection must list `build-gate` as a required check.** Until it does, a PR whose image scans fail can still be merged by hand; only `Lint` and `Analyze (actions)` are enforced. Renovate does not automerge on red checks, but a person can. | The protection API call is a PUT and replaces the whole check list, so the command in `docs/supply-chain.md` §4 names all three checks. Close this entry once `gh api repos/D10Scot/docker-ansible/branches/main/protection --jq '[.required_status_checks.checks[].context]'` includes `build-gate`. |
 
 ## Images
 

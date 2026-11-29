@@ -1,16 +1,14 @@
 name: build
 on:
+  # Every PR runs this workflow, so the required `build-gate` check always reports.
+  # (A path-filtered workflow never reports on a docs-only PR, and branch
+  # protection would wait for it forever.) The `changes` job decides whether the
+  # expensive build-scan matrix is needed, using the push paths below.
   pull_request:
-    paths:
-      - "images/**"
-      - "requirements/**"
-      - ".github/workflows/build.yml"
-      - ".github/workflows/publish.yml"
-      - ".trivyignore.yaml"
-      - ".grype.yaml"
-      - "scripts/check-ignore-expiry.sh"
   push:
     branches: [main]
+    # Single source of truth: scripts/build-relevant.sh reads this list to decide
+    # whether a PR needs build-scan. Only exact paths and `dir/**` are supported.
     paths:
       - "images/**"
       - "requirements/**"
@@ -19,6 +17,8 @@ on:
       - ".trivyignore.yaml"
       - ".grype.yaml"
       - "scripts/check-ignore-expiry.sh"
+      - "scripts/build-relevant.sh"
+      - "scripts/build-gate.sh"
   # Weekly rebuild: picks up OS security fixes (apk/apt upgrade at build time)
   # with no repo change. Monday 05:00 UTC, after trivy-db-mirror (Mon 03:00).
   schedule:
@@ -51,8 +51,46 @@ jobs:
       - name: Fail on expired or expiry-less ignore entries
         run: scripts/check-ignore-expiry.sh
 
+  # Does this event need the build-scan matrix? Always yes for push, schedule and
+  # workflow_dispatch. For a PR, yes if the PR changes any path in on.push.paths.
+  # Any error fails this job, which fails build-gate: it never silently skips.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          # The PR merge commit plus its parents: HEAD^1 is the base tip.
+          fetch-depth: 2
+      - name: Decide
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "event ${EVENT}: build-scan always runs"
+            echo "run=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          parents=$(git rev-list --parents -n 1 HEAD | wc -w)
+          [ "$parents" -eq 3 ] || { echo "::error::expected the PR merge commit (2 parents) at HEAD, got $((parents - 1))"; exit 1; }
+          # --no-renames: a file moved out of images/ counts as a change there too.
+          git diff --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed.txt"
+          echo "changed files:"; sed 's/^/  /' "$RUNNER_TEMP/changed.txt"
+          run=$(scripts/build-relevant.sh .github/workflows/build.yml <"$RUNNER_TEMP/changed.txt")
+          echo "build-scan needed: ${run}"
+          echo "run=${run}" >>"$GITHUB_OUTPUT"
+
   build-scan:
-    needs: ignore-expiry
+    needs: [changes, ignore-expiry]
+    if: needs.changes.outputs.run == 'true'
     # A normal cell takes ~15-19 min; a hung apt mirror must not hold a runner for hours.
     timeout-minutes: 45
     permissions:
@@ -178,6 +216,29 @@ jobs:
         with:
           sarif_file: .
           category: ${{ matrix.distro }}-${{ matrix.flavor }}-${{ matrix.arch }}
+
+  # The one required status check for this workflow (branch protection on main).
+  # `always()` makes it report even when a job it needs failed or was skipped: a
+  # required check that is skipped counts as passing, so this job must never skip.
+  # The decision lives in scripts/build-gate.sh (tested in lint.yml).
+  build-gate:
+    needs: [changes, ignore-expiry, build-scan]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: All required build jobs passed (or build-scan was not needed)
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          EXPIRY_RESULT: ${{ needs.ignore-expiry.result }}
+          SCAN_RESULT: ${{ needs.build-scan.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+        run: sh scripts/build-gate.sh
 
   # Publish only from main (push, weekly schedule, or manual dispatch on main),
   # and only after the policy check and the full PR-style scan matrix pass
