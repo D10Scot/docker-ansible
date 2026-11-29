@@ -49,16 +49,27 @@ for wf in "$@"; do
   done < <(printf '%s' "$json" | jq -r '.[]')
 done
 
+matches() {
+  local c=$1 e p
+  for e in "${exact[@]+"${exact[@]}"}"; do [ "$c" = "$e" ] && return 0; done
+  for p in "${prefixes[@]+"${prefixes[@]}"}"; do case "$c" in "$p"*) return 0 ;; esac; done
+  return 1
+}
+
 seen=0
 while IFS= read -r -d '' f || [ -n "$f" ]; do
   [ -n "$f" ] || continue
   seen=1
-  for e in "${exact[@]+"${exact[@]}"}"; do
-    [ "$f" = "$e" ] && { echo true; exit 0; }
-  done
-  for p in "${prefixes[@]+"${prefixes[@]}"}"; do
-    case "$f" in "$p"*) echo true; exit 0 ;; esac
-  done
+  matches "$f" && { echo true; exit 0; }
+  # A record with a newline is either a real name containing one, or input that was
+  # newline-separated by mistake. Also try each line, so the mistake fails toward
+  # running rather than open (a false match only runs the matrix).
+  case "$f" in
+    *$'\n'*)
+      while IFS= read -r line; do
+        [ -n "$line" ] && matches "$line" && { echo true; exit 0; }
+      done <<<"$f" ;;
+  esac
 done
 
 if [ "$seen" -eq 0 ]; then echo true; else echo false; fi

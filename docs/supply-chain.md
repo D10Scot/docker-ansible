@@ -185,7 +185,8 @@ no workflow here is granted either.
 `build-gate` is the single required check for `build.yml`. The workflow runs on every
 PR, because a path-filtered workflow never reports on a docs-only PR and a required
 check that never reports blocks the merge forever. It runs only for PRs into `main`;
-after retargeting a stacked PR, push a commit so the check is computed against `main`.
+after retargeting a stacked PR, push a commit (or close and reopen it) so the check is
+computed against `main`.
 The `changes` job decides whether the PR needs the build-scan matrix by matching its
 changed files (`git diff -z --no-renames` of the merge commit against the base, so no
 file name is C-quoted) against `on.push.paths`, taken from both the base branch's and

@@ -5,8 +5,8 @@ on:
   # protection would wait for it forever.) The `changes` job decides whether the
   # expensive build-scan matrix is needed, using the push paths below.
   # Only PRs into main: a stacked PR gets no build-gate until it targets main, and
-  # retargeting is an `edited` event that does not re-run this, so push a commit
-  # after retargeting (the check is then computed against main).
+  # retargeting is an `edited` event that does not re-run this, so after
+  # retargeting push a commit or close and reopen the PR (computed against main).
   pull_request:
     branches: [main]
   push:

@@ -106,5 +106,48 @@ out=$(git -C "$repo" diff -z --name-only --no-renames HEAD^1 HEAD | "$script" "$
 if [ "$out" = true ]; then pass=$((pass + 1)); echo "ok   git: rename out of images/ runs"
 else failn=$((failn + 1)); echo "FAIL git: rename out of images/ runs (out='$out')"; fi
 
+# --- newline-separated input by mistake fails toward running -------------------------
+out=$(printf 'docs/a.md\nimages/alpine/x\n' | "$script" "$wf" 2>/dev/null) || true
+if [ "$out" = true ]; then pass=$((pass + 1)); echo "ok   newline-separated input (caller bug) still runs"
+else failn=$((failn + 1)); echo "FAIL newline-separated input (caller bug) still runs (out='$out')"; fi
+
+# --- the workflow's own Decide step, extracted from build.yml ------------------------
+# Runs the exact `run:` text of the changes job on synthetic 2-parent merge commits,
+# so a regression in the workflow line (dropping -z, or the base-file argument) is
+# caught, not just one in the script.
+YQ_IMAGE=$(sed -n 's/^YQ_IMAGE="\(.*\)"$/\1/p' "$script")
+root=$(cd "$here/../.." && pwd)
+docker run --rm -i --network none "$YQ_IMAGE" '.jobs.changes.steps[] | select(.id == "decide") | .run' \
+  <"$wf" >"$tmp/decide.sh"
+decide_text() { # decide_text <name> <fixed string that must appear in the step>
+  if grep -qF -- "$2" "$tmp/decide.sh"; then pass=$((pass + 1)); echo "ok   $1"
+  else failn=$((failn + 1)); echo "FAIL $1 (Decide step lacks: $2)"; fi
+}
+decide_text "Decide step diffs with -z"                  'git diff -z --name-only --no-renames HEAD^1 HEAD'
+decide_text "Decide step passes the base workflow first" 'build-relevant.sh "$RUNNER_TEMP/build.base.yml" .github/workflows/build.yml'
+G=(git -c user.name=t -c user.email=t@example.invalid)
+decide() { # decide <name> <want run=> <shell cmds applied on the PR branch> | <want rc> for "nomerge"
+  local name=$1 want=$2 cmds=$3 d out rt rc
+  d=$(mktemp -d "$tmp/dec.XXXX"); git init -q -b base "$d"
+  git -C "$root" ls-files -z | (cd "$root" && xargs -0 tar -cf -) | tar -x -C "$d"
+  (cd "$d" && git add -A && "${G[@]}" commit -q -m base) >/dev/null
+  if [ "$cmds" != nomerge ]; then
+    (cd "$d" && git checkout -q -b pr && eval "$cmds" && git add -A && "${G[@]}" commit -q -m pr \
+      && git checkout -q base && "${G[@]}" commit -q --allow-empty -m moved \
+      && "${G[@]}" merge -q --no-ff pr -m merge) >/dev/null
+  fi
+  out=$(mktemp "$tmp/out.XXXX"); rt=$(mktemp -d "$tmp/rt.XXXX")
+  (cd "$d" && RUNNER_TEMP=$rt GITHUB_OUTPUT=$out EVENT=pull_request bash -e "$tmp/decide.sh") >"$tmp/declog" 2>&1 && rc=0 || rc=$?
+  if [ "$want" = rc1 ]; then
+    if [ "$rc" -ne 0 ]; then pass=$((pass + 1)); echo "ok   $name"; else failn=$((failn + 1)); echo "FAIL $name (rc=0, want failure)"; fi
+  elif [ "$rc" -eq 0 ] && [ "$(cat "$out")" = "run=$want" ]; then pass=$((pass + 1)); echo "ok   $name"
+  else failn=$((failn + 1)); echo "FAIL $name (rc=$rc, output '$(cat "$out")', want run=$want)"; sed 's/^/     /' "$tmp/declog" | tail -5; fi
+}
+decide "Decide: docs-only PR skips"                    false 'echo x >>docs/verify.md'
+decide "Decide: images file listed after a docs file"  true  'echo x >>docs/verify.md; echo x >images/zz.txt'
+decide "Decide: non-ASCII name under images/ runs"     true  "echo x >'images/alpine/café.sh'"
+decide "Decide: rename out of images/ runs"            true  'git mv images/alpine/Dockerfile docs/Dockerfile.old'
+decide "Decide: non-merge HEAD fails closed"           rc1   nomerge
+
 echo "passed=$pass failed=$failn"
 [ "$failn" -eq 0 ]
