@@ -41,6 +41,14 @@ jobs:
       - name: lockfile consistency checker tests
         run: sh scripts/tests/test-check-lock-consistency.sh
 
+      # build.yml's `changes` and `build-gate` jobs decide whether the image matrix
+      # runs and whether the required check passes; test both decisions here.
+      - name: build-gate decision tests
+        run: sh scripts/tests/test-build-gate.sh
+
+      - name: build-relevant (PR path filter) tests
+        run: bash scripts/tests/test-build-relevant.sh
+
       # Renovate's own validator (RE2 regex engine, as in production): a config that
       # fails validation halts ALL dependency updates for the repo.
       - name: renovate config validator
